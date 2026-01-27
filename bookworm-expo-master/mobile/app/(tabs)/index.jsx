@@ -1,15 +1,14 @@
 import {
   View,
   Text,
-  TouchableOpacity,
   FlatList,
   ActivityIndicator,
   RefreshControl,
 } from "react-native";
 import { useAuthStore } from "../../store/authStore";
-
 import { Image } from "expo-image";
-import { useEffect, useState } from "react";
+import { useState, useCallback } from "react";
+import { useFocusEffect } from "@react-navigation/native";
 
 import styles from "../../assets/styles/home.styles";
 import { API_URL } from "../../constants/api";
@@ -22,6 +21,7 @@ export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default function Home() {
   const { token } = useAuthStore();
+
   const [books, setBooks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -30,6 +30,11 @@ export default function Home() {
 
   const fetchBooks = async (pageNum = 1, refresh = false) => {
     try {
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+
       if (refresh) setRefreshing(true);
       else if (pageNum === 1) setLoading(true);
 
@@ -38,44 +43,62 @@ export default function Home() {
       });
 
       const data = await response.json();
-      if (!response.ok)
+      const { handleTokenError } = useAuthStore.getState();
+
+      if (!response.ok) {
+        if (data.message === "Token is not valid") {
+          await handleTokenError();
+          return;
+        }
         throw new Error(data.message || "Failed to fetch books");
+      }
 
-      // todo fix it later
-      // setBooks((prevBooks) => [...prevBooks, ...data.books]);
-
-      const uniqueBooks =
+      setBooks((prev) =>
         refresh || pageNum === 1
           ? data.books
-          : Array.from(
-              new Set([...books, ...data.books].map((book) => book._id))
-            ).map((id) =>
-              [...books, ...data.books].find((book) => book._id === id)
-            );
-
-      setBooks(uniqueBooks);
+          : [
+              ...prev,
+              ...data.books.filter((b) => !prev.some((p) => p._id === b._id)),
+            ],
+      );
 
       setHasMore(pageNum < data.totalPages);
       setPage(pageNum);
     } catch (error) {
-      console.log("Error fetching books", error);
+      console.log("Error fetching books", error.message);
     } finally {
       if (refresh) {
-        await sleep(800);
+        await sleep(600);
         setRefreshing(false);
-      } else setLoading(false);
+      } else {
+        setLoading(false);
+      }
     }
   };
 
-  useEffect(() => {
-    fetchBooks();
-  }, []);
+  // 🔥 KEY FIX — redirect ke baad bhi call hoga
+  useFocusEffect(
+    useCallback(() => {
+      fetchBooks(1, true); // hamesha fresh data
+    }, []),
+  );
 
-  const handleLoadMore = async () => {
+  const handleLoadMore = () => {
     if (hasMore && !loading && !refreshing) {
-      await fetchBooks(page + 1);
+      fetchBooks(page + 1);
     }
   };
+
+  const renderRatingStars = (rating) =>
+    Array.from({ length: 5 }).map((_, i) => (
+      <Ionicons
+        key={i}
+        name={i + 1 <= rating ? "star" : "star-outline"}
+        size={16}
+        color={i + 1 <= rating ? "#f4b400" : COLORS.textSecondary}
+        style={{ marginRight: 2 }}
+      />
+    ));
 
   const renderItem = ({ item }) => (
     <View style={styles.bookCard}>
@@ -110,23 +133,7 @@ export default function Home() {
     </View>
   );
 
-  const renderRatingStars = (rating) => {
-    const stars = [];
-    for (let i = 1; i <= 5; i++) {
-      stars.push(
-        <Ionicons
-          key={i}
-          name={i <= rating ? "star" : "star-outline"}
-          size={16}
-          color={i <= rating ? "#f4b400" : COLORS.textSecondary}
-          style={{ marginRight: 2 }}
-        />
-      );
-    }
-    return stars;
-  };
-
-  if (loading) return <Loader />;
+  if (loading && books.length === 0) return <Loader />;
 
   return (
     <View style={styles.container}>
@@ -134,14 +141,12 @@ export default function Home() {
         data={books}
         renderItem={renderItem}
         keyExtractor={(item) => item._id}
-        contentContainerStyle={styles.listContainer}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => fetchBooks(1, true)}
             colors={[COLORS.primary]}
-            tintColor={COLORS.primary}
           />
         }
         onEndReached={handleLoadMore}

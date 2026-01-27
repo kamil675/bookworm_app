@@ -1,105 +1,164 @@
 import { create } from "zustand";
+import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API_URL } from "../constants/api";
 
+/* ================= STORAGE HELPERS ================= */
+const getItem = async (key) => {
+  if (Platform.OS === "web") return localStorage.getItem(key);
+  return AsyncStorage.getItem(key);
+};
+
+const setItem = async (key, value) => {
+  if (Platform.OS === "web") {
+    localStorage.setItem(key, value);
+    return;
+  }
+  return AsyncStorage.setItem(key, value);
+};
+
+const removeItem = async (key) => {
+  if (Platform.OS === "web") {
+    localStorage.removeItem(key);
+    return;
+  }
+  return AsyncStorage.removeItem(key);
+};
+
+/* ================= AUTH STORE ================= */
 export const useAuthStore = create((set, get) => ({
   user: null,
   token: null,
   isLoading: false,
   isCheckingAuth: true,
-  books: [], // Added books state
+  books: [],
 
-  // ================= Auth Functions =================
+  /* ========= CENTRAL LOGOUT (ONE SOURCE OF TRUTH) ========= */
+  clearAuth: async () => {
+    await removeItem("token");
+    await removeItem("user");
+
+    set({
+      token: null,
+      user: null,
+      books: [],
+    });
+  },
+
+  /* ========= TOKEN ERROR HANDLER ========= */
+  handleTokenError: async () => {
+    console.log("⚠️ Token invalid / expired → clearing auth");
+    await get().clearAuth();
+  },
+
+  /* ========== REGISTER ========== */
   register: async (username, email, password) => {
     set({ isLoading: true });
     try {
-      const response = await fetch(`${API_URL}/auth/register`, {
+      const res = await fetch(`${API_URL}/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, email, password }),
       });
 
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Something went wrong");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message);
 
-      await AsyncStorage.setItem("user", JSON.stringify(data.user));
-      await AsyncStorage.setItem("token", data.token);
+      await setItem("token", data.token);
+      await setItem("user", JSON.stringify(data.user));
 
-      set({ token: data.token, user: data.user, isLoading: false });
+      set({ token: data.token, user: data.user });
       return { success: true };
-    } catch (error) {
+    } catch (err) {
+      return { success: false, error: err.message };
+    } finally {
       set({ isLoading: false });
-      return { success: false, error: error.message };
     }
   },
 
+  /* ========== LOGIN ========== */
   login: async (email, password) => {
     set({ isLoading: true });
     try {
-      const response = await fetch(`${API_URL}/auth/login`, {
+      const res = await fetch(`${API_URL}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
 
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Something went wrong");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message);
 
-      await AsyncStorage.setItem("user", JSON.stringify(data.user));
-      await AsyncStorage.setItem("token", data.token);
+      await setItem("token", data.token);
+      await setItem("user", JSON.stringify(data.user));
 
-      set({ token: data.token, user: data.user, isLoading: false });
+      set({ token: data.token, user: data.user });
       return { success: true };
-    } catch (error) {
+    } catch (err) {
+      return { success: false, error: err.message };
+    } finally {
       set({ isLoading: false });
-      return { success: false, error: error.message };
     }
   },
 
+  /* ========== CHECK AUTH ON APP START ========== */
   checkAuth: async () => {
     try {
-      const token = await AsyncStorage.getItem("token");
-      const userJson = await AsyncStorage.getItem("user");
+      const token = await getItem("token");
+      const userJson = await getItem("user");
       const user = userJson ? JSON.parse(userJson) : null;
 
-      set({ token, user });
-    } catch (error) {
-      console.log("Auth check failed", error);
+      if (!token || !user) {
+        set({ token: null, user: null });
+      } else {
+        set({ token, user });
+      }
+    } catch (err) {
+      console.log("checkAuth error", err);
+      set({ token: null, user: null });
     } finally {
       set({ isCheckingAuth: false });
     }
   },
 
+  /* ========== LOGOUT (MANUAL) ========== */
   logout: async () => {
-    await AsyncStorage.removeItem("token");
-    await AsyncStorage.removeItem("user");
-    set({ token: null, user: null, books: [] });
+    await get().clearAuth();
   },
 
-  // ================= Books Functions =================
+  /* ========== FETCH USER BOOKS ========== */
   fetchBooks: async () => {
-    const { token } = get();
+    const { token, handleTokenError } = get();
+    if (!token) return; // 🔒 STOP API CALL
+
     set({ isLoading: true });
     try {
-      const response = await fetch(`${API_URL}/books/user`, {
+      const res = await fetch(`${API_URL}/books/user`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await response.json();
-      if (!response.ok)
-        throw new Error(data.message || "Failed to fetch books");
+
+      if (res.status === 401) {
+        await handleTokenError(); // 🔥 AUTO LOGOUT
+        return;
+      }
+
+      const data = await res.json();
       set({ books: data });
-    } catch (error) {
-      console.log("Fetch books error:", error);
+    } catch (err) {
+      console.log("Fetch books error", err);
     } finally {
       set({ isLoading: false });
     }
   },
 
+  /* ========== ADD BOOK ========== */
   addBook: async (title, caption, rating, image) => {
-    const { token, books } = get();
+    const { token, books, handleTokenError } = get();
+    if (!token) return { success: false };
+
     set({ isLoading: true });
     try {
-      const response = await fetch(`${API_URL}/books`, {
+      const res = await fetch(`${API_URL}/books`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -107,36 +166,42 @@ export const useAuthStore = create((set, get) => ({
         },
         body: JSON.stringify({ title, caption, rating, image }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Failed to add book");
 
-      set({ books: [data, ...books] }); // prepend new book to list
+      if (res.status === 401) {
+        await handleTokenError();
+        return { success: false };
+      }
+
+      const data = await res.json();
+      set({ books: [data, ...books] });
       return { success: true };
-    } catch (error) {
-      console.log("Add book error:", error);
-      return { success: false, error: error.message };
+    } catch (err) {
+      return { success: false, error: err.message };
     } finally {
       set({ isLoading: false });
     }
   },
 
+  /* ========== DELETE BOOK ========== */
   deleteBook: async (bookId) => {
-    const { token, books } = get();
+    const { token, books, handleTokenError } = get();
+    if (!token) return;
+
     set({ isLoading: true });
     try {
-      const response = await fetch(`${API_URL}/books/${bookId}`, {
+      const res = await fetch(`${API_URL}/books/${bookId}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await response.json();
-      if (!response.ok)
-        throw new Error(data.message || "Failed to delete book");
+
+      if (res.status === 401) {
+        await handleTokenError();
+        return;
+      }
 
       set({ books: books.filter((b) => b._id !== bookId) });
-      return { success: true };
-    } catch (error) {
-      console.log("Delete book error:", error);
-      return { success: false, error: error.message };
+    } catch (err) {
+      console.log("Delete book error", err);
     } finally {
       set({ isLoading: false });
     }

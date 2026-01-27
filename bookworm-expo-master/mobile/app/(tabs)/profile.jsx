@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
+
 import {
   View,
   Alert,
@@ -29,44 +30,72 @@ export default function Profile() {
   const router = useRouter();
 
   const fetchData = async () => {
+    if (!token) {
+      setIsLoading(false);
+      return; // 👈 token nahi hai to API call hi mat karo
+    }
+
     try {
       const response = await fetch(`${API_URL}/books/user`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
       });
+
       const data = await response.json();
       if (!response.ok)
         throw new Error(data.message || "Failed to fetch user books");
 
-      setBooks(data); // Update local state
+      setBooks(data);
     } catch (error) {
       console.error("Error fetching data:", error);
       Alert.alert(
         "Error",
-        "Failed to load profile data. Pull down to refresh."
+        "Failed to load profile data. Pull down to refresh.",
       );
     } finally {
       setIsLoading(false);
     }
   };
 
-  useFocusEffect(() => {
-    fetchData();
-  });
+  useFocusEffect(
+    React.useCallback(() => {
+      if (!token) return;
+      fetchData();
+    }, [token]),
+  );
 
   const handleDeleteBook = async (bookId) => {
+    if (!token) {
+      Alert.alert("Session Expired", "Please login again");
+      return;
+    }
+
     try {
       setDeleteBookId(bookId);
 
       const response = await fetch(`${API_URL}/books/${bookId}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
       });
 
       const data = await response.json();
-      if (!response.ok)
-        throw new Error(data.message || "Failed to delete book");
 
-      setBooks(books.filter((book) => book._id !== bookId));
+      // 🔐 Token expired / invalid
+      if (response.status === 401) {
+        Alert.alert("Session Expired", "Please login again");
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(data.message || "Failed to delete book");
+      }
+
+      // ✅ Remove deleted book from UI
+      setBooks((prevBooks) => prevBooks.filter((book) => book._id !== bookId));
+
       Alert.alert("Success", "Recommendation deleted successfully");
     } catch (error) {
       Alert.alert("Error", error.message || "Failed to delete recommendation");
@@ -86,7 +115,7 @@ export default function Profile() {
           style: "destructive",
           onPress: () => handleDeleteBook(bookId),
         },
-      ]
+      ],
     );
   };
 
@@ -129,7 +158,7 @@ export default function Profile() {
           size={14}
           color={i <= rating ? "#f4b400" : COLORS.textSecondary}
           style={{ marginRight: 2 }}
-        />
+        />,
       );
     }
     return stars;
